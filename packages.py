@@ -144,7 +144,7 @@ def download(url, destination, limit, progress=lambda count: None):
     check_address(url)
     opener = build_opener(HTTPSHandler(context=tls_context()), GitHubRedirect())
     request = Request(url, headers={"User-Agent": "Portfolio-Install/1", "Accept-Encoding": "identity"})
-    for attempt in range(3):
+    for attempt in range(6):
         total = 0
         try:
             with opener.open(request, timeout=20) as response, Path(destination).open("wb") as output:
@@ -156,17 +156,18 @@ def download(url, destination, limit, progress=lambda count: None):
                     progress(len(block))
             return
         except urllib.error.HTTPError as exc:
-            if exc.code < 500 or attempt == 2:
+            # A busy GitHub often recovers within half a minute.
+            if (exc.code < 500 and exc.code != 429) or attempt == 5:
                 raise InstallError(f"GitHub could not supply this file (HTTP {exc.code}). Try again later.") from exc
         except (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLError) as exc:
             if isinstance(getattr(exc, "reason", exc), ssl.SSLCertVerificationError):
                 raise InstallError("GitHub's security certificate could not be checked. Check this computer's date "
                                    "and time, and ask your network administrator if it still fails.") from exc
-            if attempt == 2:
+            if attempt >= 2:
                 raise InstallError("GitHub could not be reached. Check your internet connection and try again. "
                                    "Projects you already installed still open offline.") from exc
         progress(-total)
-        time.sleep(attempt + 1)
+        time.sleep(2 ** attempt)
 
 
 # Verification

@@ -97,7 +97,9 @@ jobs:
           $files = @($setup) + (Get-ChildItem $app -Recurse -Include *.exe, *.dll, *.pyd)
           foreach ($file in $files) {
             $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
-            if ($signature.Status -ne 'Valid' -or $null -eq $signature.TimeStamperCertificate) { throw "$file is not signed and timestamped" }
+            if ($signature.Status -ne 'Valid') { throw "$file is not signed" }
+            # Windows reports its own runtime files from its signature catalog, which has no timestamp.
+            if ($signature.SignatureType -eq 'Authenticode' -and $null -eq $signature.TimeStamperCertificate) { throw "$file has no timestamp" }
           }
           foreach ($file in $setup, "$app\Portfolio-Install.exe", "$app\unins000.exe") {
             if ((Get-AuthenticodeSignature -LiteralPath $file).SignerCertificate.Subject -cne $env:PUBLISHER) { throw "$file has the wrong publisher" }

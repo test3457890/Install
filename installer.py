@@ -221,8 +221,8 @@ class Window:
         self.message.configure(text="\n".join(lines + ([installed.note] if installed.note else [])))
 
     def failed(self, project, exc):
-        self.message.configure(text=explain(exc))
-        self.select(project.repo) if self.selected() != project else None
+        if self.selected() != project:
+            self.select(project.repo)
         self.message.configure(text=explain(exc))
         if isinstance(exc, ModifiedError) and not self.available(project) and self.confirm(
                 "Changed files found",

@@ -588,6 +588,15 @@ class DownloadTests(unittest.TestCase):
     def test_retries_a_dropped_connection_and_keeps_no_partial_data(self):
         self.assertEqual(self.attempt(urllib.error.URLError("reset"), io.BytesIO(b"good")), (b"good", 2))
 
+    def test_waits_for_a_busy_server(self):
+        def busy(code):
+            return urllib.error.HTTPError("https://github.com/a", code, "", {}, None)
+
+        self.assertEqual(self.attempt(busy(503), busy(502), busy(429), busy(503), busy(503), io.BytesIO(b"good")),
+                         (b"good", 6))
+        with self.assertRaisesRegex(InstallError, "HTTP 503"):
+            self.attempt(*[busy(503)] * 6)
+
     def test_explains_failures(self):
         with self.assertRaisesRegex(InstallError, "internet connection"):
             self.attempt(*[TimeoutError()] * 3)

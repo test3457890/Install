@@ -82,7 +82,13 @@ jobs:
           $app = "$env:LOCALAPPDATA\Programs\Portfolio Install"
           $files = @($setup) + (Get-ChildItem $app -Recurse -Include *.exe, *.dll, *.pyd)
           foreach ($file in $files) {
-            if ((Get-AuthenticodeSignature -LiteralPath $file.FullName).SignerCertificate.Thumbprint -ne $certificate.Thumbprint) { throw "$file is not signed" }
+            # Windows also knows Microsoft's own runtime files from its signature catalog, and reports that instead.
+            $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
+            if ($signature.SignerCertificate.Thumbprint -ne $certificate.Thumbprint -and
+                -not ($signature.Status -eq 'Valid' -and $signature.SignatureType -eq 'Catalog')) { throw "$file is not signed" }
+          }
+          foreach ($file in $setup, "$app\Portfolio-Install.exe", "$app\unins000.exe") {
+            if ((Get-AuthenticodeSignature -LiteralPath $file).SignerCertificate.Thumbprint -ne $certificate.Thumbprint) { throw "$file has the wrong signer" }
           }
           "Signed $($files.Count) files, including the uninstaller."
           python tools/exercise.py "$app\Portfolio-Install.exe" evidence/signing-rehearsal
@@ -105,6 +111,8 @@ jobs:
           python tools/exercise.py "$app/Contents/MacOS/Portfolio-Install" evidence/hardened-runtime
       - name: Unpack and exercise on Linux
         if: runner.os == 'Linux'
+        env:
+          BROWSER: ${{ matrix.target == 'linux-x64' && 'google-chrome' || '' }}
         run: |
           mkdir "$HOME/portfolio" && tar -C "$HOME/portfolio" -xzf release/*.tar.gz
           "$HOME/portfolio/Portfolio-Install/Portfolio-Install" --list
