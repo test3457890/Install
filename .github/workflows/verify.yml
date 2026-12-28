@@ -1,0 +1,167 @@
+name: Desktop installer verification
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: windows-x64, runner: windows-2025}
+          - {target: windows-arm64, runner: windows-11-arm}
+          - {target: macos-arm64, runner: macos-15}
+          - {target: macos-x64, runner: macos-15-intel}
+          # The oldest supported build machine sets the oldest supported glibc (2.35).
+          - {target: linux-x64, runner: ubuntu-22.04}
+          - {target: linux-arm64, runner: ubuntu-22.04-arm}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Install Linux desktop test tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb imagemagick xdotool
+      - run: python -m pip install --require-hashes -r requirements-build.txt
+      - name: Run source tests
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}python -m unittest -v
+      # Mac runners are scarce, so one run should report every problem.
+      - name: Build
+        if: ${{ !cancelled() }}
+        run: python tools/build.py app && python tools/build.py package
+        shell: bash
+
+      # Install each package the way a user would, then drive the installed copy.
+      - name: Install and exercise on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem release/*.exe
+          "Signature: $((Get-AuthenticodeSignature $setup).Status)"
+          # Edge also starts with a welcome screen on a new account.
+          reg add HKLM\SOFTWARE\Policies\Microsoft\Edge /v HideFirstRunExperience /t REG_DWORD /d 1 /f | Out-Null
+          "Default for web pages: $(cmd /c assoc .html), $((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.html\UserChoice' -ErrorAction SilentlyContinue).ProgId)"
+          $run = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($run.ExitCode -ne 0) { throw "Setup failed: $($run.ExitCode)" }
+          $app = "$env:LOCALAPPDATA\Programs\Portfolio Install"
+          python tools/exercise.py "$app\Portfolio-Install.exe" evidence --open-for-real
+          if ($LASTEXITCODE -ne 0) { throw 'Self-test failed' }
+          $run = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($run.ExitCode -ne 0) { throw "Repeat setup failed: $($run.ExitCode)" }
+          Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait
+          for ($i = 0; $i -lt 40 -and (Test-Path "$app\Portfolio-Install.exe"); $i++) { Start-Sleep -Milliseconds 500 }
+          if (Test-Path "$app\Portfolio-Install.exe") { throw 'Uninstall left the program behind' }
+      - name: Rehearse release signing with a throwaway certificate
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          SIGNED_UNINSTALLER_DIR: ${{ github.workspace }}\uninstaller
+        run: |
+          $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Throwaway test' -CertStoreLocation Cert:\CurrentUser\My
+          function Sign($files) { foreach ($file in $files) {
+            Set-AuthenticodeSignature -LiteralPath $file.FullName -Certificate $certificate -HashAlgorithm SHA256 | Out-Null } }
+          New-Item -ItemType Directory kept | Out-Null; Move-Item release/* kept
+          Sign (Get-ChildItem dist -Recurse -Include *.exe, *.dll, *.pyd)
+          ./packaging/uninstaller.ps1 -Step export
+          Sign (Get-ChildItem uninstaller -Filter *.exe)
+          ./packaging/uninstaller.ps1 -Step build
+          Sign (Get-ChildItem release -Filter *.exe)
+          $setup = Get-Item release/*.exe
+          $run = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($run.ExitCode -ne 0) { throw "Setup failed: $($run.ExitCode)" }
+          $app = "$env:LOCALAPPDATA\Programs\Portfolio Install"
+          $files = @($setup) + (Get-ChildItem $app -Recurse -Include *.exe, *.dll, *.pyd)
+          foreach ($file in $files) {
+            # Windows also knows Microsoft's own runtime files from its signature catalog, and reports that instead.
+            $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
+            if ($signature.SignerCertificate.Thumbprint -ne $certificate.Thumbprint -and
+                -not ($signature.Status -eq 'Valid' -and $signature.SignatureType -eq 'Catalog')) { throw "$file is not signed" }
+          }
+          foreach ($file in $setup, "$app\Portfolio-Install.exe", "$app\unins000.exe") {
+            if ((Get-AuthenticodeSignature -LiteralPath $file).SignerCertificate.Thumbprint -ne $certificate.Thumbprint) { throw "$file has the wrong signer" }
+          }
+          "Signed $($files.Count) files, including the uninstaller."
+          python tools/exercise.py "$app\Portfolio-Install.exe" evidence/signing-rehearsal
+          if ($LASTEXITCODE -ne 0) { throw 'Self-test failed after signing' }
+          Remove-Item "Cert:\CurrentUser\My\$($certificate.Thumbprint)"
+          Remove-Item release/*; Move-Item kept/* release
+      - name: Install and exercise on macOS
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: |
+          hdiutil attach release/*.dmg -mountpoint /tmp/portfolio-dmg -nobrowse
+          mkdir -p ~/Applications && ditto "/tmp/portfolio-dmg/Portfolio Install.app" "$HOME/Applications/Portfolio Install.app"
+          hdiutil detach /tmp/portfolio-dmg
+          app="$HOME/Applications/Portfolio Install.app"
+          python tools/exercise.py "$app/Contents/MacOS/Portfolio-Install" evidence --open-for-real
+          python tools/browser_loads_page.py
+          echo "Gatekeeper on this unsigned build (expected: rejected):"
+          spctl --assess --type execute --verbose "$app" || true
+          echo "Hardened runtime trial:"
+          codesign --force --deep --options runtime --entitlements packaging/hardened-runtime-test.entitlements --sign - "$app"
+          codesign --display --verbose "$app" 2>&1 | grep -i flags
+          python tools/exercise.py "$app/Contents/MacOS/Portfolio-Install" evidence/hardened-runtime
+      - name: Unpack and exercise on Linux
+        if: runner.os == 'Linux'
+        env:
+          BROWSER: ${{ matrix.target == 'linux-x64' && '/tmp/test-browser' || '' }}
+        run: |
+          # A new Chrome profile shows a welcome screen instead of the page.
+          printf '#!/bin/sh\nexec google-chrome --no-first-run "$@" >/dev/null 2>&1 &\n' > /tmp/test-browser
+          chmod +x /tmp/test-browser
+          mkdir "$HOME/portfolio" && tar -C "$HOME/portfolio" -xzf release/*.tar.gz
+          "$HOME/portfolio/Portfolio-Install/Portfolio-Install" --list
+          xvfb-run -a -s '-screen 0 1280x900x24' python tools/exercise.py \
+            "$HOME/portfolio/Portfolio-Install/Portfolio-Install" evidence ${{ matrix.target == 'linux-x64' && '--open-for-real' || '' }}
+      - name: Exercise the package on clean distributions without Python
+        if: runner.os == 'Linux'
+        run: |
+          status=0
+          for image in ubuntu:24.04 debian:12 fedora:latest; do
+            echo "::group::$image"
+            docker run --rm -v "$PWD/release:/release:ro" -v "$PWD/tools:/tools:ro" "$image" sh /tools/clean_linux.sh || { status=1; echo "FAILED on $image"; }
+            echo "::endgroup::"
+          done
+          exit $status
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: evidence-${{ matrix.target }}
+          path: evidence
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-test-${{ matrix.target }}
+          path: release
+          if-no-files-found: error
+
+  pages:
+    name: pages in ${{ matrix.engine }}
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, firefox, webkit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.1 && npx playwright install --with-deps ${{ matrix.engine }}
+      - run: node tools/test_start_page.cjs
+      - run: node tools/test_pages.cjs python3 --hosted
