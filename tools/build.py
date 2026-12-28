@@ -22,7 +22,7 @@ import host
 from installer import VERSION
 
 DIST, RELEASE = ROOT / "dist", ROOT / "release"
-BUNDLED = ("cryptography", "cffi", "pycparser", "truststore", "pyinstaller")
+BUNDLED = ("truststore", "pyinstaller")
 
 
 def notices():

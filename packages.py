@@ -27,6 +27,7 @@ from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_ope
 import zipfile
 
 import host
+from release_signature import signature_is_valid
 from vendor.portfolio_update import DIGEST, SAFE_NAME, UpdateError, parse_unique
 
 OWNER = "test3457890/"
@@ -193,22 +194,11 @@ def verify_manifest(manifest, signature, key, project, channel, tag, system, arc
             hashlib.sha256(key.pem).hexdigest(), key.sha256):
         raise InstallError("The built-in release key does not match its reviewed fingerprint.")
     try:
-        from cryptography.exceptions import InvalidSignature
-        from cryptography.hazmat.primitives import hashes
-        from cryptography.hazmat.primitives.asymmetric import padding, rsa
-        from cryptography.hazmat.primitives.serialization import load_pem_public_key
-    except ImportError as exc:
-        raise InstallError("Signed packages need the desktop installer. "
-                           "The source version cannot check release signatures.") from exc
-    try:
-        public = load_pem_public_key(key.pem)
-        if not isinstance(public, rsa.RSAPublicKey) or public.key_size < 3072:
-            raise InstallError("The release key must be RSA with at least 3072 bits.")
-        public.verify(signature, manifest, padding.PKCS1v15(), hashes.SHA256())
-    except InvalidSignature as exc:
-        raise InstallError("The release signature is missing or invalid. Nothing was installed.") from exc
+        valid = signature_is_valid(key.pem, signature, manifest)
     except ValueError as exc:
-        raise InstallError("The release key cannot be read.") from exc
+        raise InstallError(str(exc)) from exc
+    if not valid:
+        raise InstallError("The release signature is missing or invalid. Nothing was installed.")
     try:
         data = json.loads(manifest, object_pairs_hook=parse_unique)
     except (UnicodeError, ValueError, UpdateError) as exc:

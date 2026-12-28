@@ -18,15 +18,9 @@ import zipfile
 
 import host
 import packages
+from release_signature import signature_is_valid
 from packages import Download, InstallError, ModifiedError, Package, Signed, Store, Target, TrustedKey
 from vendor import portfolio_update
-
-HAS_CRYPTO = True
-try:
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
-except ImportError:
-    HAS_CRYPTO = False
 
 BASE = "https://github.com/test3457890/Fixture/releases/download"
 
@@ -396,23 +390,45 @@ class ArchiveTests(StoreCase):
                 self.assertEqual(self.names(), [])
 
 
-@unittest.skipUnless(HAS_CRYPTO, "signature tests need the cryptography package")
 class SignedTests(StoreCase):
+    """The updater's own verifier and the installer judge the same files, signed by OpenSSL."""
+
     @classmethod
     def setUpClass(cls):
+        try:
+            cls.openssl = portfolio_update.executable("openssl")
+        except portfolio_update.UpdateError as exc:
+            raise unittest.SkipTest("signature tests need OpenSSL on the PATH") from exc
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.keys = Path(folder.name)
         # Throwaway keys that exist only while these tests run.
-        cls.private = rsa.generate_private_key(65537, 3072)
-        cls.other = rsa.generate_private_key(65537, 3072)
-        cls.weak = rsa.generate_private_key(65537, 2048)
+        rsa = ("genpkey", "-algorithm", "RSA", "-pkeyopt")
+        cls.private = cls.make_key("main", *rsa, "rsa_keygen_bits:3072")
+        cls.other = cls.make_key("other", *rsa, "rsa_keygen_bits:3072")
+        cls.weak = cls.make_key("weak", *rsa, "rsa_keygen_bits:2048")
+        cls.odd = cls.make_key("odd", *rsa, "rsa_keygen_bits:3072", "-pkeyopt", "rsa_keygen_pubexp:3")
+        cls.curve = cls.make_key("curve", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256")
 
-    @staticmethod
-    def pem(private):
-        return private.public_key().public_bytes(serialization.Encoding.PEM,
-                                                 serialization.PublicFormat.SubjectPublicKeyInfo)
+    @classmethod
+    def run_openssl(cls, *arguments, data=None):
+        return subprocess.run([cls.openssl, *map(str, arguments)], input=data, check=True, capture_output=True).stdout
 
-    @staticmethod
-    def sign(private, data):
-        return private.sign(data, padding.PKCS1v15(), hashes.SHA256())
+    @classmethod
+    def make_key(cls, name, *arguments):
+        path = cls.keys / f"{name}.pem"
+        cls.run_openssl(*arguments, "-out", path)
+        return path
+
+    @classmethod
+    def pem(cls, private):
+        return cls.run_openssl("pkey", "-in", private, "-pubout").replace(b"\r\n", b"\n")
+
+    @classmethod
+    def sign(cls, private, data, *options):
+        message = cls.keys / "message"
+        message.write_bytes(data)
+        return cls.run_openssl("dgst", "-sha256", "-sign", private, *options, message)
 
     def setUp(self):
         super().setUp()
@@ -481,11 +497,19 @@ class SignedTests(StoreCase):
         original = dict(self.server.files)
         for url, data in ((signed.signature_url, b""), (signed.signature_url, bytes(384)),
                           (signed.signature_url, self.sign(self.other, original[signed.manifest_url])),
+                          (signed.signature_url, original[signed.signature_url][:-1]),
+                          (signed.signature_url, b"\0" + original[signed.signature_url]),
+                          (signed.signature_url, self.sign(self.private, original[signed.manifest_url],
+                                                           "-sigopt", "rsa_padding_mode:pss")),
                           (signed.manifest_url, original[signed.manifest_url] + b"\n"),
                           (signed.package_url, original[signed.package_url][:-1] + b"\xff")):
             with self.subTest(url=url[-14:], data=data[:8]):
                 self.server.files = original | {url: data}
                 self.assert_both_refuse(good)
+        # OpenSSL's command ignores bytes after a complete signature. The installer is stricter.
+        self.server.files = original | {signed.signature_url: original[signed.signature_url] + b"\0"}
+        with self.assertRaises(InstallError):
+            self.store.install(good)
         self.server.files = original
         self.assertTrue(self.store.install(good).entry.is_file())
 
@@ -509,12 +533,20 @@ class SignedTests(StoreCase):
         for key in (TrustedKey(self.pem(self.other), self.key.sha256), TrustedKey(self.key.pem, "bad")):
             with self.assertRaisesRegex(InstallError, "fingerprint"):
                 self.new_store(keys={"release": key}).install(self.publish())
-        weak = TrustedKey(self.pem(self.weak), sha(self.pem(self.weak)))
-        with self.assertRaisesRegex(InstallError, "3072"):
-            self.new_store(keys={"release": weak}).install(self.publish(signer=self.weak))
-        curve = self.pem(ec.generate_private_key(ec.SECP256R1()))
-        with self.assertRaisesRegex(InstallError, "RSA"):
-            self.new_store(keys={"release": TrustedKey(curve, sha(curve))}).install(self.publish())
+        for private in (self.weak, self.odd, self.curve):
+            pem = self.pem(private)
+            with self.subTest(private.name), self.assertRaisesRegex(InstallError, "3072"):
+                self.new_store(keys={"release": TrustedKey(pem, sha(pem))}).install(self.publish(signer=private))
+        for pem in (b"", b"text", self.key.pem.replace(b"PUBLIC", b"PRIVATE"), self.key.pem + b"x",
+                    self.key.pem.replace(b"\nMIIB", b"\nMIIC"), self.key.pem.replace(b"\nMII", b"\n*II")):
+            with self.subTest(pem=pem[:40]), self.assertRaises(InstallError):
+                self.new_store(keys={"release": TrustedKey(pem, sha(pem))}).install(self.publish())
+
+    def test_agrees_with_openssl_on_larger_keys(self):
+        private = self.make_key("large", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:4096")
+        signature = self.sign(private, b"message")
+        self.assertTrue(signature_is_valid(self.pem(private), signature, b"message"))
+        self.assertFalse(signature_is_valid(self.pem(private), signature, b"massage"))
 
     def test_a_signed_label_cannot_excuse_the_wrong_program(self):
         with self.assertRaisesRegex(InstallError, "different system or CPU"):

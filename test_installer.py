@@ -1,13 +1,16 @@
 import errno
+import gc
 import os
 from pathlib import Path
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
+import weakref
 
 import catalog
 import host
@@ -128,9 +131,12 @@ class HostTests(unittest.TestCase):
                                          Path(r"C:\Program Files\Git\cmd\git.exe")) if path.exists()), None)
         if signed is None:
             self.skipTest("no signed program on this computer")
+        # Windows PowerShell cannot load its own modules with PowerShell 7's module path.
+        environment = {name: value for name, value in os.environ.items() if name.upper() != "PSMODULEPATH"}
         subject = subprocess.run(["powershell", "-NoProfile", "-Command",
                                   f"(Get-AuthenticodeSignature -LiteralPath '{signed}').SignerCertificate.Subject"],
-                                 capture_output=True, text=True, check=True, timeout=120).stdout.strip()
+                                 capture_output=True, text=True, check=True, timeout=120, env=environment).stdout.strip()
+        self.assertTrue(subject)
         host.verify_publisher(signed, "windows", subject)
         with self.assertRaises(host.HostError):
             host.verify_publisher(signed, "windows", subject + "x")
@@ -188,6 +194,7 @@ class CatalogTests(unittest.TestCase):
 try:
     import tkinter
     tkinter.Tk().destroy()
+    gc.collect()
     DISPLAY = True
 except Exception:
     DISPLAY = False
@@ -197,6 +204,8 @@ except Exception:
 class WindowTests(StoreCase):
     def setUp(self):
         super().setUp()
+        # Tk aborts the process if another test's thread happens to collect a closed window.
+        self.addCleanup(gc.collect)
         projects = (catalog.Project("Hosted", "Fixture", catalog.HOSTED, "Summary", website="https://example.invalid/",
                                     package=self.page(1)),
                     catalog.Project("Guide", "Guide", catalog.GUIDE, "Guide summary", guide="blob/main/x.md"))
@@ -209,8 +218,12 @@ class WindowTests(StoreCase):
         self.window = installer.Window(self.store, self.system, self.architecture, project)
         self.window.open_page = self.opened = Mock(return_value=True)
         self.window.confirm = Mock(return_value=False)
-        self.addCleanup(lambda window=self.window: window.root.destroy())
+        self.addCleanup(self.close_window, self.window)
         self.window.root.update()
+
+    def close_window(self, window):
+        window.root.destroy()
+        self.window = None
 
     def buttons(self):
         window = self.window
@@ -274,6 +287,25 @@ class WindowTests(StoreCase):
         self.opened.return_value = False
         self.assertIn("https://example.invalid/", self.press("Open website"))
         self.assertIn("index.html", self.press("Install offline copy"))
+
+    def test_the_worker_does_not_keep_a_closed_window_alive(self):
+        started, finish = threading.Event(), threading.Event()
+
+        def fetch(*_arguments):
+            started.set()
+            finish.wait(20)
+            raise InstallError("closed")
+
+        self.store.fetch = fetch
+        window = installer.Window(self.store, self.system, self.architecture)
+        window.work("install")
+        self.assertTrue(started.wait(20))
+        window.root.destroy()
+        reference = weakref.ref(window)
+        del window
+        gc.collect()
+        self.assertIsNone(reference())
+        finish.set()
 
     def test_opens_on_a_requested_project(self):
         self.open_window(catalog.PROJECTS[1])

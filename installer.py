@@ -174,17 +174,20 @@ class Window:
             self.bar.grid(row=5, column=0, sticky="ew", pady=(10, 0))
         self.show(keep_message=True)
 
+        # The thread must not hold the window: Tk may only be released on the main thread.
+        store, results = self.store, self.results
+
         def run():
             try:
                 if action == "install":
-                    done = self.store.install(project.package, lambda count, total:
-                                              self.results.put(("progress", project, count / total)), **options)
+                    done = store.install(project.package, lambda count, total:
+                                         results.put(("progress", project, count / total)), **options)
                 else:
-                    done = getattr(self.store, action)(project.package)
+                    done = getattr(store, action)(project.package)
             except Exception as exc:  # Every failure must reach the window; a dead thread would leave it waiting.
-                self.results.put(("failed", project, exc))
+                results.put(("failed", project, exc))
             else:
-                self.results.put(("done", project, done))
+                results.put(("done", project, done))
 
         threading.Thread(target=run, daemon=True).start()
         self.root.after(50, self.collect)
@@ -229,7 +232,8 @@ class Window:
 
 
 def show_window(system, architecture, root=None, project=None):
-    Window(Store(root or host.data_home(system), system, architecture), system, architecture, project).root.mainloop()
+    window = Window(Store(root or host.data_home(system), system, architecture), system, architecture, project)
+    window.root.mainloop()
 
 
 def list_projects(system, architecture):
