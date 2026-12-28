@@ -6,7 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {pathToFileURL} = require('node:url');
-const {chromium} = require('playwright');
+// ENGINE is chromium (Chrome, Edge), firefox, or webkit (Safari's engine).
+const browserType = require('playwright')[process.env.ENGINE || 'chromium'];
 
 const [python, hosted] = process.argv.slice(2);
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'portfolio-pages-'));
@@ -15,7 +16,7 @@ const store = (action, repo) => execFileSync(python, [path.join(__dirname, 'stor
 
 // Open a page in one lasting browser profile and fail on any script error or network request.
 async function visit(file, action) {
-  const context = await chromium.launchPersistentContext(path.join(work, 'profile'), {offline: true});
+  const context = await browserType.launchPersistentContext(path.join(work, 'profile'), {offline: true});
   const page = await context.newPage(), errors = [], outside = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('request', request => /^https?:/.test(request.url()) && outside.push(request.url()));
@@ -48,7 +49,7 @@ async function visit(file, action) {
     console.log('ok StudyGOAT progress survives', step);
   }
   if (hosted) {
-    const browser = await chromium.launch(), page = await browser.newPage(), errors = [];
+    const browser = await browserType.launch(), page = await browser.newPage(), errors = [];
     page.on('pageerror', error => errors.push(error.message));
     const reply = await page.goto('https://test3457890.github.io/StudyGOAT/StudyGOAT.html');
     assert.equal(reply.status(), 200);

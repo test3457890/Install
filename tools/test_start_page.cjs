@@ -2,7 +2,8 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const {pathToFileURL} = require('node:url');
-const {chromium} = require('playwright');
+// ENGINE is chromium (Chrome, Edge), firefox, or webkit (Safari's engine).
+const browserType = require('playwright')[process.env.ENGINE || 'chromium'];
 
 const page_url = pathToFileURL(path.resolve(__dirname, '..', 'Start-Here.html')).href;
 const studygoat = 'https://test3457890.github.io/StudyGOAT/StudyGOAT.html';
@@ -32,7 +33,7 @@ const cases = [
 ];
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await browserType.launch();
   for (const [name, userAgent, hints, reply, expected] of cases) {
     const context = await browser.newContext({userAgent});
     await context.addInitScript(value => Object.defineProperty(navigator, 'userAgentData', {

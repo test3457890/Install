@@ -121,8 +121,8 @@ def ask_system(command, **options):
 
 
 def reason(result):
-    lines = result.stderr.decode("utf-8", "replace").strip().splitlines()
-    return "\n" + lines[-1][:200] if lines else ""
+    text = result.stderr.decode("utf-8", "replace").strip()
+    return "\n" + text[:400] if text else ""
 
 
 def mark_downloaded(tree, system):

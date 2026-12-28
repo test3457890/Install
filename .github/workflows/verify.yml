@@ -148,13 +148,19 @@ jobs:
           if-no-files-found: error
 
   pages:
-    name: start page and offline pages
+    name: pages in ${{ matrix.engine }}
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, firefox, webkit]
     runs-on: ubuntu-24.04
     timeout-minutes: 12
+    env:
+      ENGINE: ${{ matrix.engine }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - run: npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.1 && npx playwright install --with-deps chromium
+      - run: npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.1 && npx playwright install --with-deps ${{ matrix.engine }}
       - run: node tools/test_start_page.cjs
       - run: node tools/test_pages.cjs python3 --hosted
