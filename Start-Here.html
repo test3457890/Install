@@ -5,17 +5,84 @@
 <title>Portfolio Install</title>
 <style>
   :root { color-scheme: light dark; font: 1.1rem/1.6 system-ui, sans-serif; }
-  body { max-width: 42rem; margin: 8vh auto; padding: 0 1.5rem; }
-  h1 { line-height: 1.15; }
+  body { max-width: 40rem; margin: 9vh auto; padding: 0 1.5rem; }
+  h1 { line-height: 1.15; margin-bottom: .4rem; }
+  .button { display: inline-block; margin: 1.2rem .6rem .4rem 0; padding: .8rem 1.5rem; border-radius: .5rem;
+            background: #1257c9; color: #fff; font-weight: 650; text-decoration: none; }
+  .button:hover { background: #0d46a4; }
+  .button:focus-visible, a:focus-visible, summary:focus-visible { outline: 3px solid #e08a00; outline-offset: 3px; }
   a { text-underline-offset: .16em; }
+  summary { cursor: pointer; }
+  [hidden] { display: none; }
 </style>
 <main>
   <h1>Portfolio Install</h1>
-  <p>Open StudyGOAT right away or use the desktop installer to set up the Waypoint Navigator preview.</p>
-  <ul>
-    <li><a href="https://test3457890.github.io/StudyGOAT/StudyGOAT.html">Open StudyGOAT</a></li>
-    <li><a href="https://github.com/test3457890/Install/releases">Check for signed desktop releases</a></li>
-    <li><a href="README.md">Read the source checkout instructions</a></li>
-  </ul>
+  <p id="status" role="status">Open StudyGOAT in your browser. There is nothing to install.</p>
+  <p id="actions"><a class="button" href="https://test3457890.github.io/StudyGOAT/StudyGOAT.html">Open StudyGOAT</a></p>
+  <p id="website" hidden><a href="https://test3457890.github.io/StudyGOAT/StudyGOAT.html">Open StudyGOAT in the browser instead</a></p>
+  <details>
+    <summary>Other ways to install</summary>
+    <ul>
+      <li><a href="https://github.com/test3457890/Install/releases">All desktop installers</a></li>
+      <li><a href="README.md">Run the installer from this folder</a> (needs Python with Tk)</li>
+    </ul>
+  </details>
 </main>
+<script>
+// Offer the desktop installer only when a published release has the exact file for this computer.
+const RELEASE = 'https://api.github.com/repos/test3457890/Install/releases/latest';
+const NAMES = {
+  'windows-x64': 'Windows', 'windows-arm64': 'Windows on ARM',
+  'macos-arm64': 'Mac with Apple silicon', 'macos-x64': 'Mac with Intel',
+  'linux-x64': 'Linux (Intel or AMD)', 'linux-arm64': 'Linux (ARM64)',
+};
+
+// Return every target this computer might be. Browsers often hide the CPU, so there can be two.
+async function targets() {
+  const agent = navigator.userAgent, data = navigator.userAgentData;
+  if (/Android|iPhone|iPad|CrOS/.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1)) return [];
+  const system = /Windows/.test(agent) ? 'windows' : /Macintosh/.test(agent) ? 'macos' : /Linux/.test(agent) ? 'linux' : '';
+  if (!system) return [];
+  try {
+    const {architecture, bitness} = await data.getHighEntropyValues(['architecture', 'bitness']);
+    if (bitness === '64' && architecture === 'x86') return [system + '-x64'];
+    if (bitness === '64' && architecture === 'arm') return [system + '-arm64'];
+    if (bitness === '32') return [];
+  } catch { /* Firefox and Safari do not report the CPU. */ }
+  if (/aarch64|arm64/i.test(agent)) return [system + '-arm64'];
+  if (system === 'linux' && /x86_64/.test(agent)) return ['linux-x64'];
+  return [system + '-x64', system + '-arm64'];
+}
+
+async function offerInstaller() {
+  const wanted = await targets();
+  if (!wanted.length) return;
+  const response = await fetch(RELEASE, {credentials: 'omit', signal: AbortSignal.timeout(8000)});
+  if (!response.ok) return;
+  const release = await response.json();
+  if (release.draft || release.prerelease) return;
+  const found = [];
+  for (const target of wanted) {
+    const asset = (release.assets || []).find(item =>
+      new RegExp(`^Portfolio-Install-[0-9.]+-${target}\\.(exe|dmg|tar\\.gz)$`).test(item.name));
+    if (asset?.browser_download_url.startsWith('https://github.com/test3457890/Install/releases/download/')) found.push([target, asset]);
+  }
+  if (!found.length) return;
+  const exact = wanted.length === 1;
+  document.getElementById('actions').replaceChildren(...found.map(([target, asset]) => {
+    const link = document.createElement('a');
+    link.className = 'button';
+    link.href = asset.browser_download_url;
+    link.textContent = `Install for ${NAMES[target]}`;
+    return link;
+  }));
+  document.getElementById('status').textContent = exact
+    ? 'Download the installer, open it, and pick a project.'
+    : NAMES[wanted[0]].startsWith('Mac')
+      ? 'Pick your Mac. To check, open the Apple menu and choose About This Mac.'
+      : 'Pick your computer. Most PCs are the first choice.';
+  document.getElementById('website').hidden = false;
+}
+offerInstaller().catch(() => {});  // Offline or rate-limited: the StudyGOAT button stays.
+</script>
 </html>

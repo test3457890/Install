@@ -1,273 +1,289 @@
 """Portfolio installer and project launcher."""
 
 import argparse
-from dataclasses import dataclass
-import hashlib
-import os
+import errno
 from pathlib import Path
-import platform
 import queue
-import stat
-import tempfile
+import sys
 import threading
-from urllib.request import HTTPRedirectHandler, Request, build_opener
-import webbrowser
+
+import catalog
+import host
+from packages import InstallError, ModifiedError, Store, select_target
+
+VERSION = "0.2.0"
 
 
-SYSTEMS = {"Windows": "windows", "Darwin": "macos", "Linux": "linux"}
-ARCHITECTURES = {"x86_64": "x64", "amd64": "x64", "arm64": "arm64", "aarch64": "arm64"}
-OWNER = "https://github.com/test3457890/"
+def explain(exc):
+    """Turn an operating-system error into something a person can act on."""
+    if isinstance(exc, (InstallError, host.HostError)):
+        return str(exc)
+    if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT if hasattr(errno, "EDQUOT") else -1):
+        return "The disk is full. Free some space and try again."
+    if isinstance(exc, PermissionError):
+        return f"This account cannot write to the install folder: {exc.filename or 'unknown location'}"
+    return f"Setup could not finish: {exc}"
 
 
-@dataclass(frozen=True)
-class Project:
-    name: str
-    repo: str
-    description: str
-    website: str = ""
+class Window:
+    """The desktop window. Slow work runs on a thread, and results come back through a queue."""
 
-    @property
-    def guide(self):
-        return OWNER + self.repo
+    def __init__(self, store, system, architecture, project=None):
+        import tkinter as tk
+        from tkinter import messagebox, ttk
 
-
-PROJECTS = (
-    Project("StudyGOAT", "StudyGOAT", "Use the hosted study app in your browser.",
-            "https://test3457890.github.io/StudyGOAT/StudyGOAT.html"),
-    Project("Waypoint Navigator", "Waypoint",
-            "Preview 0.2.0. Install the standalone browser navigator for local catalogs."),
-    Project("AI Photo Defense", "Ai-Photo-Defense-App",
-            "Windows, macOS and Linux packages are published. The available packages are unsigned."),
-    Project("Ballin Electric Validation Suite", "Ballin-Electric-Validation-Suite",
-            "Windows and Linux diagnostic alpha. Use the hardware verification guide."),
-    Project("File System Manager", "File-System-Manager-Using-C",
-            "C coursework CLI. Use the documented compiler and tests for your platform."),
-    Project("Highway Milepost Mapping", "Highway-Milepost-Mapping",
-            "Static map and a developing desktop bundle. See the map and packaging instructions."),
-    Project("Hybrid Athlete OS", "hybrid-athlete-os",
-            "Local development services. Follow backend, frontend and data setup."),
-    Project("Jarvis", "Jarvis", "Windows source release. Use the project's model and upgrade setup."),
-    Project("PC Security Toolkit", "PC-Security-Toolkit",
-            "Windows toolkit with macOS and Linux previews. See the platform setup guide."),
-    Project("PulseSuite", "PulseSuite", "Windows AutoHotkey v2 source preview."),
-    Project("Equity Lens", "Equity-Lens", "Research preview with Python and Tk requirements."),
-    Project("Arbiter", "arbiter", "Local prototype. Its own setup handles identities and trust."),
-    Project("Net Control ATC CTF", "Net-Control-ATC-CTF",
-            "Use the team's workstation setup and event maintenance process."),
-    Project("CosmoLog CTF", "CTFcosmolog", "Use the organizer's isolated Linux VM setup."),
-    Project("GHOST VECTOR", "GHOST-VECTOR-", "Use the event's isolated training environment."),
-    Project("GHOST SIGNAL", "GHOST-SIGNAL", "Use the organizer's offline training environment."),
-    Project("Kairos Triage Lab", "-Kairos-Triage-Lab",
-            "Use the project guide to prepare an authorized offline triage workstation."),
-)
-
-
-@dataclass(frozen=True)
-class StaticRelease:
-    version: str
-    url: str
-    size: int
-    sha256: str
-
-
-# Public release tag navigator-preview-0.2.0, standalone page from its exact commit.
-WAYPOINT = StaticRelease(
-    "navigator-preview-0.2.0",
-    "https://raw.githubusercontent.com/test3457890/Waypoint/"
-    "de547d17033b5ce2b0427eeb51ae4fadef57059b/navigator/index.html",
-    9618,
-    "2671bbfd8458aae9505987a34b4075da93a20fb0d061b593fd6c85abc6f3296a",
-)
-
-
-class InstallError(Exception):
-    """A setup issue that can be explained in the installer window."""
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-def detect_platform():
-    system = SYSTEMS.get(platform.system(), "unsupported")
-    architecture = ARCHITECTURES.get(platform.machine().lower(), "unknown")
-    return system, architecture
-
-
-def data_home(system):
-    home = Path.home()
-    if system == "windows":
-        location = Path(os.environ.get("LOCALAPPDATA", ""))
-        base = location if location.is_absolute() else home / "AppData" / "Local"
-        return base / "Portfolio Install"
-    if system == "macos":
-        return home / "Library" / "Application Support" / "Portfolio Install"
-    if system == "linux":
-        location = Path(os.environ.get("XDG_DATA_HOME", ""))
-        base = location if location.is_absolute() else home / ".local" / "share"
-        return base / "portfolio-install"
-    raise InstallError("This operating system is outside the installer targets.")
-
-
-def fetch_release(release):
-    request = Request(release.url, headers={"User-Agent": "Portfolio-Install/0.1"})
-    with build_opener(NoRedirect()).open(request, timeout=15) as response:
-        return response.read(release.size + 1)
-
-
-def verify_payload(payload, release):
-    if len(payload) != release.size or hashlib.sha256(payload).hexdigest() != release.sha256:
-        raise InstallError("Waypoint failed its size or SHA-256 check. Try again later.")
-
-
-def verify_installed(path, release):
-    if path.is_symlink() or not stat.S_ISREG(path.lstat().st_mode):
-        raise InstallError(f"A different item already exists at {path}.")
-    try:
-        with path.open("rb") as installed:
-            verify_payload(installed.read(release.size + 1), release)
-    except InstallError as exc:
-        raise InstallError(f"The existing file was changed. Move it aside before reinstalling: {path}") from exc
-    return path
-
-
-def install_waypoint(root, fetch=fetch_release):
-    """Install only the standalone HTML. An intact copy opens offline on later runs."""
-    destination = root / "Waypoint" / WAYPOINT.version / "index.html"
-    try:
-        return verify_installed(destination, WAYPOINT)
-    except FileNotFoundError:
-        pass
-
-    payload = fetch(WAYPOINT)
-    verify_payload(payload, WAYPOINT)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    # Publish a complete file and fail if another process already owns the destination.
-    with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
-        candidate = Path(staging) / "index.html"
-        candidate.write_bytes(payload)
+        self.store, self.system, self.architecture = store, system, architecture
+        self.results, self.busy = queue.Queue(), False
+        self.open_page, self.open_program = host.open_page, host.open_program
+        self.confirm = messagebox.askyesno
         try:
-            os.link(candidate, destination)
-        except FileExistsError:
-            return verify_installed(destination, WAYPOINT)
-    return destination
+            self.root = root = tk.Tk()
+        except tk.TclError as exc:
+            raise InstallError(f"A working desktop display is required ({exc}).") from exc
+        root.title("Portfolio Install")
+        root.minsize(720, 560)
+        root.columnconfigure(0, weight=1)
+        root.rowconfigure(0, weight=1)
+        panel = ttk.Frame(root, padding=22)
+        panel.grid(sticky="nsew")
+        panel.columnconfigure(0, weight=1)
+        panel.rowconfigure(2, weight=1)
+        ttk.Label(panel, text="Install or open a project",
+                  font=("TkDefaultFont", 19, "bold")).grid(sticky="w")
+        ttk.Label(panel, text=host.describe(system, architecture)).grid(sticky="w", pady=(4, 14))
 
+        self.choices = ttk.Treeview(panel, columns=("how",), selectmode="browse", height=12)
+        self.choices.heading("#0", text="Project", anchor="w")
+        self.choices.heading("how", text="How you get it", anchor="w")
+        self.choices.column("#0", width=390)
+        self.choices.column("how", width=230)
+        self.choices.grid(row=2, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(panel, orient="vertical", command=self.choices.yview)
+        scroll.grid(row=2, column=1, sticky="ns")
+        self.choices.configure(yscrollcommand=scroll.set)
+        for item in catalog.PROJECTS:
+            self.choices.insert("", "end", iid=item.repo, text=item.name)
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--list", action="store_true", help="show detected platform and project routes")
-    args = parser.parse_args()
-    system, architecture = detect_platform()
-    if args.list:
-        print(f"{system} / {architecture}")
-        for project in PROJECTS:
-            print(f"{project.name} — {project.website or project.guide}")
-        return
-    try:
-        show_window(system, architecture)
-    except (ImportError, InstallError) as exc:
-        parser.exit(1, f"Unable to open Portfolio Install: {exc}\n")
+        self.details = ttk.Label(panel, wraplength=660, justify="left")
+        self.details.grid(row=3, column=0, sticky="w", pady=(12, 8))
+        controls = ttk.Frame(panel)
+        controls.grid(row=4, column=0, sticky="w")
+        self.primary = ttk.Button(controls, default="active")
+        self.secondary = ttk.Button(controls)
+        self.back = ttk.Button(controls, text="Go back a version", command=lambda: self.work("rollback"))
+        self.github = ttk.Button(controls, text="Project on GitHub",
+                                 command=lambda: self.browse(self.selected().github))
+        self.bar = ttk.Progressbar(panel, maximum=100)
+        self.message = ttk.Label(panel, wraplength=660, justify="left")
+        self.message.grid(row=6, column=0, sticky="w", pady=(8, 0))
+        panel.bind("<Configure>", lambda event: [label.configure(wraplength=max(300, event.width - 50))
+                                                  for label in (self.details, self.message)])
+        self.choices.bind("<<TreeviewSelect>>", lambda _event: self.show())
+        self.choices.bind("<Return>", lambda _event: self.primary.invoke())
+        for item in catalog.PROJECTS:
+            self.label(item)
+        self.select((project or catalog.PROJECTS[0]).repo)
 
+    def selected(self):
+        chosen = self.choices.selection()
+        return catalog.find(chosen[0]) if chosen else catalog.PROJECTS[0]
 
-def show_window(system, architecture):
-    import tkinter as tk
-    from tkinter import ttk
+    def select(self, repo):
+        self.choices.selection_set(repo)
+        self.choices.focus(repo)
+        self.choices.see(repo)
+        self.choices.focus_set()
+        self.show()
 
-    try:
-        root = tk.Tk()
-    except tk.TclError as exc:
-        raise InstallError(f"A working Tk desktop display is required ({exc}).") from exc
-    root.title("Portfolio Install")
-    root.minsize(700, 510)
-    root.columnconfigure(0, weight=1)
-    root.rowconfigure(0, weight=1)
+    def available(self, project):
+        """Return why this computer cannot install the project, or an empty string if it can."""
+        if not project.package:
+            return "none"
+        try:
+            select_target(project.package, self.system, self.architecture)
+        except InstallError as exc:
+            return str(exc)
+        return ""
 
-    panel = ttk.Frame(root, padding=22)
-    panel.grid(sticky="nsew")
-    panel.columnconfigure(0, weight=1)
-    panel.rowconfigure(2, weight=1)
-    ttk.Label(panel, text="Install or open a project", font=("TkDefaultFont", 19, "bold")).grid(sticky="w")
-    ttk.Label(panel, text=f"{platform.system()} · {architecture}").grid(sticky="w", pady=(4, 14))
+    def label(self, project):
+        how = project.outcome
+        if project.package:
+            state = self.store.status(project.package)
+            if state.installed:
+                how = "Installed" if state.revision >= project.package.revision else "Installed, update ready"
+            elif how == catalog.INSTALL and self.available(project):
+                how = catalog.GUIDE
+        self.choices.set(project.repo, "how", how)
 
-    choices = tk.Listbox(panel, exportselection=False, selectmode="browse", activestyle="dotbox",
-                         font="TkDefaultFont")
-    choices.grid(row=2, column=0, sticky="nsew")
-    scroll = ttk.Scrollbar(panel, orient="vertical", command=choices.yview)
-    scroll.grid(row=2, column=1, sticky="ns")
-    choices.configure(yscrollcommand=scroll.set)
-    for project in PROJECTS:
-        choices.insert("end", project.name)
-    choices.selection_set(0)
-
-    details = ttk.Label(panel, wraplength=615)
-    details.grid(row=3, column=0, sticky="w", pady=(12, 8))
-    controls = ttk.Frame(panel)
-    controls.grid(row=4, column=0, sticky="w")
-    status = ttk.Label(panel, wraplength=615)
-    status.grid(row=5, column=0, sticky="w", pady=(8, 0))
-    result = queue.Queue()
-
-    def selected():
-        indices = choices.curselection()
-        return PROJECTS[indices[0]] if indices else PROJECTS[0]
-
-    def update_selection(_event=None):
-        project = selected()
-        details.configure(text=project.description)
+    def show(self, keep_message=False):
+        """Describe the selected project and offer the one action that fits it."""
+        project = self.selected()
+        blocked = self.available(project)
+        state = self.store.status(project.package) if project.package else None
+        self.label(project)
+        text = project.summary
+        if project.package and blocked:
+            text += f"\n{blocked}"
+        self.details.configure(text=text)
+        actions = []
         if project.website:
-            action.configure(text="Open website")
-        elif project.repo == "Waypoint" and system in SYSTEMS.values():
-            action.configure(text="Install and open preview")
+            actions.append(("Open website", lambda: self.browse(project.website)))
+        if project.package and state.installed:
+            copy = "offline copy" if project.website else "installed app"
+            actions.append((f"Open {copy}", lambda: self.work("open")))
+            if state.revision < project.package.revision and not blocked:
+                actions.append((f"Update {copy}", lambda: self.work("install")))
+        elif project.package and not blocked:
+            title = "Install offline copy" if project.website else "Install and open"
+            actions.append((title, lambda: self.work("install")))
+        if not actions:
+            actions.append(("Open setup guide", lambda: self.browse(project.setup)))
+        for button in (self.primary, self.secondary, self.back, self.github):
+            button.pack_forget()
+        # An installed app with an update shows Open first, so nothing changes without a clear choice.
+        for button, (title, command) in zip((self.primary, self.secondary), actions):
+            button.configure(text=title, command=command)
+            button.pack(side="left", padx=(0, 8))
+        for title, command in actions[2:]:
+            self.back.configure(text=title, command=command)
+            self.back.pack(side="left", padx=(0, 8))
+        if state and state.previous and len(actions) < 3:
+            self.back.configure(text="Go back a version", command=lambda: self.work("rollback"))
+            self.back.pack(side="left", padx=(0, 8))
+        self.github.pack(side="left")
+        for button in (self.primary, self.secondary, self.back):
+            button.state(["disabled" if self.busy else "!disabled"])
+        if not keep_message and not self.busy:
+            self.message.configure(text="")
+
+    def browse(self, address):
+        if self.open_page(address, self.system):
+            self.message.configure(text="Opened in your browser.")
         else:
-            action.configure(text="Open setup guide")
+            self.message.configure(text=f"Open this address in your browser: {address}")
 
-    def open_browser(url):
-        try:
-            opened = webbrowser.open(url)
-        except (OSError, webbrowser.Error):
-            opened = False
-        if not opened:
-            status.configure(text=f"Open in your browser: {url}")
-
-    def finish_install():
-        try:
-            message, path = result.get_nowait()
-        except queue.Empty:
-            root.after(100, finish_install)
+    def work(self, action, **options):
+        """Run one store action on a thread. `action` is install, open or rollback."""
+        if self.busy:
             return
-        status.configure(text=message)
-        action.state(["!disabled"])
-        if path:
-            open_browser(path.as_uri())
+        project, self.busy = self.selected(), True
+        self.message.configure(text={"install": "Downloading and checking files…", "open": "Checking files…",
+                                     "rollback": "Going back a version…"}[action])
+        self.bar.configure(value=0)
+        if action == "install":
+            self.bar.grid(row=5, column=0, sticky="ew", pady=(10, 0))
+        self.show(keep_message=True)
 
-    def run_install():
-        try:
-            path = install_waypoint(data_home(system))
-        except (InstallError, OSError) as exc:
-            result.put((str(exc), None))
+        def run():
+            try:
+                if action == "install":
+                    done = self.store.install(project.package, lambda count, total:
+                                              self.results.put(("progress", project, count / total)), **options)
+                else:
+                    done = getattr(self.store, action)(project.package)
+            except Exception as exc:  # Every failure must reach the window; a dead thread would leave it waiting.
+                self.results.put(("failed", project, exc))
+            else:
+                self.results.put(("done", project, done))
+
+        threading.Thread(target=run, daemon=True).start()
+        self.root.after(50, self.collect)
+
+    def collect(self):
+        while True:
+            try:
+                kind, project, value = self.results.get_nowait()
+            except queue.Empty:
+                self.root.after(50, self.collect)
+                return
+            if kind == "progress":
+                self.bar.configure(value=100 * value)
+                continue
+            break
+        self.busy = False
+        self.bar.grid_remove()
+        self.show(keep_message=True)
+        self.label(project)
+        if kind == "done":
+            self.launch(project, value)
         else:
-            result.put((f"Waypoint is ready at {path}", path))
+            self.failed(project, value)
 
-    def activate():
-        project = selected()
-        status.configure(text="")
-        if project.repo != "Waypoint" or system not in SYSTEMS.values():
-            open_browser(project.website or project.guide)
-            return
-        action.state(["disabled"])
-        status.configure(text="Verifying the Waypoint preview…")
-        threading.Thread(target=run_install, daemon=True).start()
-        root.after(100, finish_install)
+    def launch(self, project, installed):
+        page = installed.kind == "page"
+        opened = (self.open_page(installed.entry, self.system) if page
+                  else self.open_program(installed.entry, self.system, installed.kind == "terminal"))
+        lines = [f"{project.name} {installed.version} is ready."] if opened else [
+            f"{project.name} is installed. Open it yourself from: {installed.entry}"]
+        self.message.configure(text="\n".join(lines + ([installed.note] if installed.note else [])))
 
-    action = ttk.Button(controls, command=activate)
-    action.pack(side="left")
-    ttk.Button(controls, text="Project on GitHub",
-               command=lambda: open_browser(selected().guide)).pack(side="left", padx=(8, 0))
-    choices.bind("<<ListboxSelect>>", update_selection)
-    update_selection()
-    choices.focus_set()
-    root.mainloop()
+    def failed(self, project, exc):
+        self.message.configure(text=explain(exc))
+        self.select(project.repo) if self.selected() != project else None
+        self.message.configure(text=explain(exc))
+        if isinstance(exc, ModifiedError) and not self.available(project) and self.confirm(
+                "Changed files found",
+                f"{explain(exc)}\n\nKeep your changed copy in a separate folder and install a clean one?",
+                parent=self.root):
+            self.work("install", set_aside=True)
+
+
+def show_window(system, architecture, root=None, project=None):
+    Window(Store(root or host.data_home(system), system, architecture), system, architecture, project).root.mainloop()
+
+
+def list_projects(system, architecture):
+    lines = [f"{system} / {architecture}"]
+    for project in catalog.PROJECTS:
+        route = project.outcome
+        if project.package:
+            try:
+                select_target(project.package, system, architecture)
+            except InstallError:
+                route = catalog.GUIDE
+        lines.append(f"{project.name}: {route}. {project.website or project.setup}")
+    return "\n".join(lines)
+
+
+def report_failure(message):
+    """Windowed builds have no console, so show the problem on screen when that is possible."""
+    if sys.stderr is not None:
+        print(message, file=sys.stderr)
+    if getattr(sys, "frozen", False):
+        try:
+            from tkinter import messagebox
+            messagebox.showerror("Portfolio Install", message)
+        except Exception:
+            pass
+    raise SystemExit(1)
+
+
+def main(arguments=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", action="version", version=VERSION)
+    parser.add_argument("--list", action="store_true", help="show this computer and every project's route")
+    parser.add_argument("--project", help="open the window with this project selected")
+    parser.add_argument("--self-test", metavar="REPORT", type=Path,
+                        help="drive the window against live GitHub in a temporary folder and write a JSON report")
+    parser.add_argument("--open-for-real", action="store_true",
+                        help="with --self-test, also open the pages in this computer's browser")
+    options = parser.parse_args(arguments)
+    system, architecture = host.detect_platform()
+    if options.list:
+        if sys.stdout is not None:
+            print(list_projects(system, architecture))
+        return
+    if options.self_test:
+        import selftest
+        raise SystemExit(selftest.run(options.self_test, system, architecture, options.open_for_real))
+    try:
+        project = catalog.find(options.project) if options.project else None
+    except KeyError:
+        parser.error(f"unknown project: {options.project}")
+    try:
+        show_window(system, architecture, project=project)
+    except (ImportError, InstallError, host.HostError) as exc:
+        report_failure(f"Portfolio Install could not open. {exc}")
 
 
 if __name__ == "__main__":
