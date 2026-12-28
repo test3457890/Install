@@ -108,6 +108,7 @@ jobs:
           hdiutil detach /tmp/portfolio-dmg
           app="$HOME/Applications/Portfolio Install.app"
           python tools/exercise.py "$app/Contents/MacOS/Portfolio-Install" evidence --open-for-real
+          python tools/browser_loads_page.py
           echo "Gatekeeper on this unsigned build (expected: rejected):"
           spctl --assess --type execute --verbose "$app" || true
           echo "Hardened runtime trial:"

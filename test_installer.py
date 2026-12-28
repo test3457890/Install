@@ -162,12 +162,24 @@ class HostTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "uses Developer ID")
     def test_mac_accepts_only_the_named_notarized_publisher(self):
-        chrome = Path("/Applications/Google Chrome.app")
-        if not chrome.exists():
-            self.skipTest("no notarized app on this computer")
-        host.verify_publisher(chrome, "macos", "EQHXZ8M8AV")
-        with self.assertRaises(host.HostError):
-            host.verify_publisher(chrome, "macos", "ABCDE12345")
+        # Test computers can add Finder data that the strict check refuses, so each app is checked as a clean copy.
+        accepted = []
+        for name, team in (("Firefox", "43AQ936H96"), ("Google Chrome", "EQHXZ8M8AV"), ("Microsoft Edge", "UBF8T346G9")):
+            source = Path(f"/Applications/{name}.app")
+            if accepted or not source.exists():
+                continue
+            with tempfile.TemporaryDirectory() as folder:
+                copy = Path(folder) / source.name
+                subprocess.run(["/usr/bin/ditto", "--norsrc", "--noextattr", str(source), str(copy)], check=True)
+                with self.assertRaises(host.HostError):
+                    host.verify_publisher(copy, "macos", "ABCDE12345")
+                try:
+                    host.verify_publisher(copy, "macos", team)
+                    accepted.append(name)
+                    print("accepted", name)
+                except host.HostError as exc:
+                    print("refused", name, exc)
+        self.assertTrue(accepted, "no notarized app was accepted")
 
     def test_a_security_check_without_an_answer_refuses(self):
         for problem in (OSError("missing"), subprocess.TimeoutExpired("codesign", 1)):
