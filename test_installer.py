@@ -148,16 +148,35 @@ class HostTests(unittest.TestCase):
             unsigned.write_bytes(macho())
             with self.assertRaisesRegex(host.HostError, "not signed"):
                 host.verify_publisher(unsigned, "macos", "ABCDE12345")
+
+    @unittest.skipUnless(sys.platform == "darwin", "uses quarantine")
+    def test_mac_downloads_keep_their_mark(self):
+        with tempfile.TemporaryDirectory() as folder:
+            unsigned = Path(folder) / "inner" / "unsigned"
+            unsigned.parent.mkdir()
+            unsigned.write_bytes(macho())
             host.mark_downloaded(Path(folder), "macos")
             found = subprocess.run(["/usr/bin/xattr", "-p", "com.apple.quarantine", str(unsigned)],
                                    capture_output=True, text=True, check=True)
             self.assertIn("Portfolio Install", found.stdout)
+
+    @unittest.skipUnless(sys.platform == "darwin", "uses Developer ID")
+    def test_mac_accepts_only_the_named_notarized_publisher(self):
         chrome = Path("/Applications/Google Chrome.app")
         if not chrome.exists():
             self.skipTest("no notarized app on this computer")
         host.verify_publisher(chrome, "macos", "EQHXZ8M8AV")
         with self.assertRaises(host.HostError):
             host.verify_publisher(chrome, "macos", "ABCDE12345")
+
+    def test_a_security_check_without_an_answer_refuses(self):
+        for problem in (OSError("missing"), subprocess.TimeoutExpired("codesign", 1)):
+            with self.subTest(problem=problem), patch.object(host.subprocess, "run", side_effect=problem):
+                for system in ("windows", "macos"):
+                    with self.assertRaisesRegex(host.HostError, "Nothing was installed"):
+                        host.verify_publisher(Path("x"), system, "ABCDE12345")
+                with self.assertRaisesRegex(host.HostError, "Nothing was installed"):
+                    host.mark_downloaded(Path("x"), "macos")
 
     def test_mac_team_cannot_change_the_requirement(self):
         with self.assertRaises(host.HostError):

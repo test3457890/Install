@@ -112,6 +112,19 @@ def binary_targets(path):
     return None
 
 
+def ask_system(command, **options):
+    """Run one of the system's own security tools. No answer counts as a refusal."""
+    try:
+        return subprocess.run(command, check=False, capture_output=True, **options)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise HostError("The system could not finish its security check. Nothing was installed. Try again.") from exc
+
+
+def reason(result):
+    lines = result.stderr.decode("utf-8", "replace").strip().splitlines()
+    return "\n" + lines[-1][:200] if lines else ""
+
+
 def mark_downloaded(tree, system):
     """Keep SmartScreen, Smart App Control and Gatekeeper in charge of downloaded programs."""
     if system == "windows":
@@ -121,8 +134,9 @@ def mark_downloaded(tree, system):
                     stream.write("[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://github.com/\r\n")
     elif system == "macos":
         value = f"0081;{int(time.time()):x};Portfolio Install;"
-        subprocess.run(["/usr/bin/xattr", "-w", "-r", "com.apple.quarantine", value, str(tree)],
-                       check=True, capture_output=True, timeout=60)
+        result = ask_system(["/usr/bin/xattr", "-r", "-w", "com.apple.quarantine", value, str(tree)], timeout=60)
+        if result.returncode:
+            raise HostError("macOS could not mark the files as downloaded. Nothing was installed." + reason(result))
 
 
 AUTHENTICODE = (
@@ -144,18 +158,20 @@ def verify_publisher(path, system, publisher):
         environment.update(PORTFOLIO_FILE=str(path), PORTFOLIO_PUBLISHER=publisher)
         command = [str(folder / "WindowsPowerShell" / "v1.0" / "powershell.exe"),
                    "-NoProfile", "-NonInteractive", "-Command", AUTHENTICODE]
-        result = subprocess.run(command, check=False, capture_output=True, timeout=120, env=environment,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        result = ask_system(command, timeout=120, env=environment,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     elif system == "macos":
         if not publisher.isalnum():
             raise HostError("The approved macOS team identifier is invalid.")
         requirement = (f'=anchor apple generic and certificate leaf[subject.OU] = "{publisher}" and notarized')
-        result = subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict",
-                                 "-R", requirement, str(path)], check=False, capture_output=True, timeout=120)
+        # A large app can take minutes to check on an older Mac.
+        result = ask_system(["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", requirement, str(path)],
+                            timeout=600)
     else:
         return
     if result.returncode:
-        raise HostError("The program is not signed by its approved publisher. Nothing was installed.")
+        raise HostError("The program is not signed by its approved publisher. Nothing was installed."
+                        + reason(result))
 
 
 def clean_environment():

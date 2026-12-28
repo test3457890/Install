@@ -17,6 +17,11 @@ WINDOWS_SHOT = (
     "$i.Save('{}')"
 )
 
+WINDOWS_TITLES = (
+    "Get-Process | Where-Object { $_.MainWindowTitle -or $_.ProcessName -match 'msedge$|chrome|firefox|iexplore|OpenWith' }"
+    " | ForEach-Object { $_.ProcessName + ': ' + $_.MainWindowTitle }"
+)
+
 
 def screenshot(path):
     command = {"win32": ["powershell", "-NoProfile", "-Command", WINDOWS_SHOT.format(path)],
@@ -30,7 +35,7 @@ def screenshot(path):
 def window_titles():
     """List window titles, to confirm that a real browser loaded the page."""
     command = {
-        "win32": ["powershell", "-NoProfile", "-Command", "Get-Process | Where-Object MainWindowTitle | ForEach-Object { $_.ProcessName + ': ' + $_.MainWindowTitle }"],
+        "win32": ["powershell", "-NoProfile", "-Command", WINDOWS_TITLES],
         "darwin": ["osascript", "-e", 'tell application "Safari" to get name of every document'],
     }.get(sys.platform, ["xdotool", "search", "--name", "Waypoint", "getwindowname", "%@"])
     try:
@@ -60,10 +65,13 @@ def main():
         print("PASS" if check["passed"] else "FAIL", check["name"], "-", check["detail"])
     print({key: result[key] for key in ("platform", "system", "architecture", "frozen")})
     if "--open-for-real" in sys.argv:
-        print("Browser window with the page:", sorted(name for name in titles if "Waypoint" in name) or "not seen")
+        pages = sorted(name for name in titles if "Waypoint" in name)
+        print("Browser window with the page:", pages or "not seen")
         print("All windows seen:", sorted(titles))
     if process.returncode or not result["passed"] or not result["frozen"]:
         raise SystemExit(result.get("error", "The self-test failed."))
+    if "--open-for-real" in sys.argv and sys.platform == "linux" and not pages:
+        raise SystemExit("The browser did not show the installed page.")
 
 
 if __name__ == "__main__":

@@ -51,6 +51,9 @@ jobs:
         run: |
           $setup = Get-ChildItem release/*.exe
           "Signature: $((Get-AuthenticodeSignature $setup).Status)"
+          # Edge also starts with a welcome screen on a new account.
+          reg add HKLM\SOFTWARE\Policies\Microsoft\Edge /v HideFirstRunExperience /t REG_DWORD /d 1 /f | Out-Null
+          "Default for web pages: $(cmd /c assoc .html), $((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.html\UserChoice' -ErrorAction SilentlyContinue).ProgId)"
           $run = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
           if ($run.ExitCode -ne 0) { throw "Setup failed: $($run.ExitCode)" }
           $app = "$env:LOCALAPPDATA\Programs\Portfolio Install"
@@ -112,8 +115,11 @@ jobs:
       - name: Unpack and exercise on Linux
         if: runner.os == 'Linux'
         env:
-          BROWSER: ${{ matrix.target == 'linux-x64' && 'google-chrome' || '' }}
+          BROWSER: ${{ matrix.target == 'linux-x64' && '/tmp/test-browser' || '' }}
         run: |
+          # A new Chrome profile shows a welcome screen instead of the page.
+          printf '#!/bin/sh\nexec google-chrome --no-first-run "$@" >/dev/null 2>&1 &\n' > /tmp/test-browser
+          chmod +x /tmp/test-browser
           mkdir "$HOME/portfolio" && tar -C "$HOME/portfolio" -xzf release/*.tar.gz
           "$HOME/portfolio/Portfolio-Install/Portfolio-Install" --list
           xvfb-run -a -s '-screen 0 1280x900x24' python tools/exercise.py \
