@@ -1,0 +1,35 @@
+name: Temporary Mac signature probe
+on: {push: {branches: [probe/mac-signatures]}}
+permissions: {contents: read}
+jobs:
+  probe:
+    strategy: {fail-fast: false, matrix: {os: [macos-15-intel, macos-15]}}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: |
+          set +e
+          ls -d /Applications/*.app
+          for app in "Google Chrome" "Firefox" "Microsoft Edge"; do
+            path="/Applications/$app.app"; [ -d "$path" ] || continue
+            echo "=== $app"
+            codesign -dvv "$path" 2>&1 | grep -E "Team|Authority|Notar|flags"
+            team=$(codesign -dvv "$path" 2>&1 | sed -n 's/TeamIdentifier=//p')
+            req="=anchor apple generic and certificate leaf[subject.OU] = \"$team\""
+            echo "-- strict";            codesign --verify --strict "$path"; echo $?
+            echo "-- deep";              codesign --verify --deep "$path"; echo $?
+            echo "-- deep strict";       codesign --verify --deep --strict "$path"; echo $?
+            echo "-- team";              codesign --verify --strict -R "$req" "$path"; echo $?
+            echo "-- team notarized";    codesign --verify --strict -R "$req and notarized" "$path"; echo $?
+            echo "-- wrong team";        codesign --verify --strict -R '=anchor apple generic and certificate leaf[subject.OU] = "ABCDE12345"' "$path"; echo $?
+            echo "-- gatekeeper";        spctl --assess --type execute --verbose "$path"
+          done
+          codesign -dvv "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/Current/Helpers/web_app_shortcut_copier"
+          echo "=== browser"
+          mkdir /tmp/b; cd /tmp/b; echo '<title>probe</title><img src="http://127.0.0.1:8123/loaded">' > page.html
+          python3 -m http.server 8123 > /tmp/server.log 2>&1 &
+          cd "$GITHUB_WORKSPACE"
+          python3 -c "import host;from pathlib import Path;print(host.open_page(Path('/tmp/b/page.html'),'macos'))"
+          sleep 25; cat /tmp/server.log; ps -axo comm | grep -E "MacOS/(Safari|Google Chrome|firefox|Microsoft Edge)$"
