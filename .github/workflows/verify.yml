@@ -40,7 +40,9 @@ jobs:
       - run: python -m pip install --require-hashes -r requirements-build.txt
       - name: Run source tests
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}python -m unittest -v
+      # Mac runners are scarce, so one run should report every problem.
       - name: Build
+        if: ${{ !cancelled() }}
         run: python tools/build.py app && python tools/build.py package
         shell: bash
 
@@ -99,7 +101,7 @@ jobs:
           Remove-Item "Cert:\CurrentUser\My\$($certificate.Thumbprint)"
           Remove-Item release/*; Move-Item kept/* release
       - name: Install and exercise on macOS
-        if: runner.os == 'macOS'
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
         run: |
           hdiutil attach release/*.dmg -mountpoint /tmp/portfolio-dmg -nobrowse
           mkdir -p ~/Applications && ditto "/tmp/portfolio-dmg/Portfolio Install.app" "$HOME/Applications/Portfolio Install.app"

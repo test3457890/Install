@@ -178,6 +178,19 @@ class HostTests(unittest.TestCase):
                 with self.assertRaisesRegex(host.HostError, "Nothing was installed"):
                     host.mark_downloaded(Path("x"), "macos")
 
+    def test_mac_checks_every_part_and_then_the_publisher(self):
+        done = subprocess.CompletedProcess([], 0, b"", b"")
+        with patch.object(host.subprocess, "run", return_value=done) as run:
+            host.verify_publisher(Path("x.app"), "macos", "ABCDE12345")
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertIn("--deep", commands[0])
+        self.assertIn("ABCDE12345", commands[1][commands[1].index("-R") + 1])
+        for results in ([1], [0, 1]):
+            answers = [subprocess.CompletedProcess([], code, b"", b"no") for code in results]
+            with self.subTest(results=results), patch.object(host.subprocess, "run", side_effect=answers):
+                with self.assertRaisesRegex(host.HostError, "not signed"):
+                    host.verify_publisher(Path("x.app"), "macos", "ABCDE12345")
+
     def test_mac_team_cannot_change_the_requirement(self):
         with self.assertRaises(host.HostError):
             host.verify_publisher(Path("x"), "macos", 'X" or anchor apple')

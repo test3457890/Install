@@ -164,9 +164,13 @@ def verify_publisher(path, system, publisher):
         if not publisher.isalnum():
             raise HostError("The approved macOS team identifier is invalid.")
         requirement = (f'=anchor apple generic and certificate leaf[subject.OU] = "{publisher}" and notarized')
+        # First every part must be intact. Then the app itself, whose signature seals its parts, must come from
+        # the publisher. Apps may carry helpers with other signatures, so the requirement is not for each part.
         # A large app can take minutes to check on an older Mac.
-        result = ask_system(["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", requirement, str(path)],
-                            timeout=600)
+        check = ["/usr/bin/codesign", "--verify", "--strict"]
+        result = ask_system([*check, "--deep", str(path)], timeout=600)
+        if not result.returncode:
+            result = ask_system([*check, "-R", requirement, str(path)], timeout=600)
     else:
         return
     if result.returncode:

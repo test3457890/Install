@@ -196,7 +196,8 @@ jobs:
           app="$HOME/Applications/Portfolio Install.app"
           xcrun stapler validate "$app"
           spctl --assess --type execute --verbose "$app"
-          codesign --verify --deep --strict -R "=anchor apple generic and certificate leaf[subject.OU] = \"$MACOS_TEAM_ID\" and notarized" "$app"
+          codesign --verify --deep --strict "$app"
+          codesign --verify --strict -R "=anchor apple generic and certificate leaf[subject.OU] = \"$MACOS_TEAM_ID\" and notarized" "$app"
           python tools/exercise.py "$app/Contents/MacOS/Portfolio-Install" evidence
           xattr -d com.apple.quarantine "$image"
       - if: always()
