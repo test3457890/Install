@@ -1,26 +1,78 @@
 # Portfolio Install
 
-One window for opening projects, installing supported packages and finding the correct setup for each project. The installer detects the operating system and CPU. It installs into your account and leaves system settings alone.
+One window to install or open the projects in this portfolio. It detects your operating system and CPU, downloads the right files from GitHub, checks them, and opens the project. It installs for your account only and asks for no administrator rights.
+
+**No desktop installer has been released yet.** Until then, you can open StudyGOAT in your browser or run the installer from source.
 
 ## Start here
 
-Extract the GitHub source ZIP and open **Start-Here.html** to launch hosted StudyGOAT or check for desktop releases. A release build is the intended double-click installer for a computer without Python. The desktop build workflow currently produces unsigned test artifacts only.
+1. Extract the ZIP you downloaded from GitHub.
+2. Open **Start-Here.html**.
+3. Press the button. It says **Open StudyGOAT** today. Once a signed release exists, it becomes **Install** for your computer.
 
-To try the installer from source, use Python 3.10 or newer with Tk:
+To run from source, you need Python 3.10 or newer with Tk:
 
-| Platform | Source launcher | Desktop build target |
-| --- | --- | --- |
-| Windows | Double-click `Start-Windows.cmd`, or run `py -3 installer.py` | x64 |
-| macOS | Run `sh ./Start-macOS.command` | Apple silicon and Intel |
-| Linux | Run `sh ./Start-Linux.sh` | glibc x64 and ARM64 desktop systems on Ubuntu 24.04 baselines |
+| System | Start with |
+| --- | --- |
+| Windows | Double-click `Start-Windows.cmd` |
+| macOS | `sh ./Start-macOS.command` |
+| Linux | `sh ./Start-Linux.sh` |
 
-Choose a project and click the displayed action. **Install and open preview** downloads the standalone Waypoint Navigator page from an exact public release commit, checks its pinned size and SHA-256, and opens it in your browser. A repeat launch verifies the installed copy locally. The installer keeps the preview under your platform's per-user app-data directory and preserves a modified copy. The preview works with local catalogs. It installs no Graph connector and requests no Microsoft credentials. **Open website** opens hosted StudyGOAT. Other entries open each project's maintained setup guide.
+## What you can install or open
 
-## Release acceptance
+| Project | What happens |
+| --- | --- |
+| StudyGOAT | Opens the website, or installs a copy that works offline |
+| Waypoint Navigator | Installs the preview page and opens it |
+| Highway Milepost Mapping | Installs the offline viewer and opens it |
+| Ballin Electric Validation Suite | Installs the alpha on Linux x64 with glibc 2.39 or newer. Other systems get the setup guide |
+| Everything else | Opens that project's own setup guide |
 
-- **Windows:** Sign and timestamp the launcher and app-owned executables with a trusted Authenticode publisher. Use a release packaging format that preserves signatures. Test a downloaded copy on a clean Windows 11 machine with Smart App Control enabled and SmartScreen active. A blocked build requires a packaging/signing fix. [Microsoft signing guidance](https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/code-signing-for-smart-app-control)
-- **macOS:** Sign the application and nested code with Developer ID, use hardened runtime, notarize, and staple. Test the downloaded quarantined app on both CPU families with Gatekeeper enabled. [Apple notarization guidance](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
-- **Linux:** Verify the packaged GUI on clean desktops for each target and document library/distro compatibility. Publish a signed manifest for each artifact and its exact architecture. The builds target glibc.
-- **Portfolio releases:** Reuse the updater's schema-1 manifest fields and independently pinned public key when adding native installers. Keep release channels, approved publisher and destination, data backup/migration, rollback, and interactive consent in the repository's adapter contract. The Waypoint static preview uses a pinned digest and is labeled separately from signed native packages.
+[Every project's route and what blocks a one-click install](docs/PROJECTS.md)
 
-Run `python -m unittest -v` and `python installer.py --list` locally. The GitHub workflow tests the source and builds desktop candidates. A release requires end-to-end testing on clean systems with the applicable OS controls enabled.
+## Your files are safe
+
+- Each download must match a size and SHA-256 that were reviewed in advance. Anything else is refused.
+- A new version is prepared beside the old one and then swapped in. If something fails, the old version stays.
+- The version before is kept. Press **Go back a version** to return to it.
+- If you changed an installed file, the installer leaves it alone. It offers to install a clean copy and keep yours in a `saved-` folder.
+- StudyGOAT progress lives in your browser. The offline copy stays at the same address after an update, so its progress stays too. The website and the offline copy keep separate progress. Use StudyGOAT's backup to move it.
+
+Installed projects are in these folders. To remove a project, delete its folder.
+
+| System | Folder |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\Portfolio Install` |
+| macOS | `~/Library/Application Support/Portfolio Install` |
+| Linux | `~/.local/share/portfolio-install` |
+
+## For developers
+
+| File | Purpose |
+| --- | --- |
+| `installer.py` | Window and command line |
+| `catalog.py` | Public projects, their descriptions and routes |
+| `packages.py` | Shared release adapter: download, verify, stage, swap, roll back |
+| `release_signature.py` | Signature check for signed release manifests |
+| `host.py` | System and CPU detection, publisher checks, opening pages and programs |
+| `pins.py` | Exact files for browser projects, made by `tools/pin_files.py` |
+| `selftest.py` | Self-test built into the packaged installer |
+| `vendor/` | Unchanged copy of the portfolio updater |
+
+Run the checks:
+
+```bash
+python -m unittest
+```
+
+```bash
+node tools/test_start_page.cjs
+```
+
+```bash
+node tools/test_pages.cjs python3
+```
+
+The browser checks need Playwright with Chromium. Build a package for your own computer with `python tools/build.py app`, then `python tools/build.py package`, after `python -m pip install --require-hashes -r requirements-build.txt`.
+
+The [verification workflow](.github/workflows/verify.yml) builds each package, installs it and presses its buttons on Windows, macOS and Linux, on x64 and ARM64. Its downloads are unsigned and meant for testing. [Releasing](docs/RELEASING.md) covers signing, notarization and the checks that need a person.

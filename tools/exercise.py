@@ -27,12 +27,25 @@ def screenshot(path):
         print("No screenshot:", exc)
 
 
+def window_titles():
+    """List open window titles, to confirm that a real browser loaded the page."""
+    command = {
+        "win32": ["powershell", "-NoProfile", "-Command", "(Get-Process | Where-Object MainWindowTitle).MainWindowTitle"],
+        "darwin": ["osascript", "-e", 'tell application "Safari" to get name of every document'],
+    }.get(sys.platform, ["xdotool", "search", "--name", "Waypoint", "getwindowname", "%@"])
+    try:
+        result = subprocess.run(command, check=False, timeout=30, capture_output=True, text=True, errors="replace")
+        return {line.strip() for line in result.stdout.splitlines() if "Waypoint" in line}
+    except (OSError, subprocess.SubprocessError):
+        return set()
+
+
 def main():
     program, output = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     output.mkdir(parents=True, exist_ok=True)
     report = output / "self-test.json"
     process = subprocess.Popen([str(program), "--self-test", str(report), *sys.argv[3:]])
-    deadline, number = time.monotonic() + 420, 0
+    deadline, number, titles = time.monotonic() + 420, 0, set()
     while process.poll() is None:
         if time.monotonic() > deadline:
             process.kill()
@@ -40,10 +53,14 @@ def main():
         time.sleep(4)
         number += 1
         screenshot(output / f"screen-{number:02}.png")
+        if "--open-for-real" in sys.argv:
+            titles |= window_titles()
     result = json.loads(report.read_text(encoding="utf-8"))
     for check in result["checks"]:
         print("PASS" if check["passed"] else "FAIL", check["name"], "-", check["detail"])
     print({key: result[key] for key in ("platform", "system", "architecture", "frozen")})
+    if "--open-for-real" in sys.argv:
+        print("Browser windows seen:", sorted(titles) or "none. Check the screenshots.")
     if process.returncode or not result["passed"] or not result["frozen"]:
         raise SystemExit(result.get("error", "The self-test failed."))
 
