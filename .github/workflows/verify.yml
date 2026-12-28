@@ -1,0 +1,77 @@
+name: Desktop installer verification
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x64
+            runner: windows-2022
+          - target: macos-arm64
+            runner: macos-15
+          - target: macos-x64
+            runner: macos-15-intel
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065e
+        with:
+          python-version: '3.12'
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb
+      - run: python -m unittest -v
+      - if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a python - <<'PY'
+          from tkinter import Tk
+          from unittest.mock import patch
+          from installer import detect_platform, show_window
+          root = Tk()
+          root.after(300, root.destroy)
+          with patch("tkinter.Tk", return_value=root):
+              show_window(*detect_platform())
+          PY
+      - if: runner.os != 'Linux'
+        run: python -c "import tkinter as tk; assert tk.Tcl().eval('info patchlevel')"
+      - run: python -m pip install pyinstaller==6.22.3
+      - if: runner.os == 'Linux'
+        run: python -m PyInstaller --noconfirm --onedir --name Portfolio-Install installer.py
+      - if: runner.os != 'Linux'
+        run: python -m PyInstaller --noconfirm --onedir --windowed --name Portfolio-Install installer.py
+      - if: runner.os == 'Linux'
+        run: |
+          dist/Portfolio-Install/Portfolio-Install --list
+          tar -C dist -czf Portfolio-Install-test.tar.gz Portfolio-Install
+      - if: runner.os == 'macOS'
+        run: |
+          test -x dist/Portfolio-Install.app/Contents/MacOS/Portfolio-Install
+          dist/Portfolio-Install.app/Contents/MacOS/Portfolio-Install --list
+          ditto -c -k --keepParent dist/Portfolio-Install.app Portfolio-Install-test.zip
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (!(Test-Path dist/Portfolio-Install/Portfolio-Install.exe)) { throw "Missing executable" }
+          $process = Start-Process dist/Portfolio-Install/Portfolio-Install.exe -ArgumentList '--list' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Packaged CLI check failed" }
+          Compress-Archive -Path dist/Portfolio-Install -DestinationPath Portfolio-Install-test.zip
+      - uses: actions/upload-artifact@ea165f6e75b540449e92b4886f43607fa02
+        with:
+          name: unsigned-test-${{ matrix.target }}
+          path: Portfolio-Install-test.*
+          if-no-files-found: error
